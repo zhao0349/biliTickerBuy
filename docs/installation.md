@@ -6,7 +6,7 @@
 | ------- | -------- | ------------------------------------------- |
 | Windows | 支持     | 推荐 Windows 10 或更高版本                  |
 | Linux   | 支持     | 预构建版本要求 Ubuntu 22.04 或更高版本      |
-| Android | 暂无可用发行包 | 本分支仅为 ARM64 Termux 定义了打包目标 |
+| Android | ARM64 Termux 测试包 | 通过 GitHub Actions 获取，在手机浏览器中测试本地界面 |
 | macOS   | 支持     | 支持 Intel 和 Apple Silicon                 |
 | Docker  | 支持     | 适用于其他 Linux 发行版或无预构建版本的平台 |
 | Python  | 支持     | 推荐 Python 3.11                            |
@@ -34,13 +34,19 @@
 
 如果安装包中包含更新脚本，也可以使用其中的脚本更新程序。
 
-### Android / Termux
+### Android 手机上的 Termux
 
-在 Linux 或 WSL2 上可以使用 [ARM64 Termux 离线界面测试包](../tools/termux_offline/README.md)。它自带 Android 用户态和界面依赖，在独立的环回网络中运行。手机端的发行包状态见下文。
+工作流合入上游后，维护者可以在 `mikumifa/biliTickerBuy` 的 **Actions → Termux ARM64 offline UI → Run workflow** 选择 `main` 分支并手动构建。工作流在 ARM64 Termux 环境中准备 Python wheels，用新的无编译器容器断网安装生成的 ZIP，检查依赖、启动器和本地 Web 页面。验证通过后，可在该次运行的 **Artifacts** 下下载 `termux-arm64-offline-ci`。[工作流定义](../.github/workflows/termux-runtime.yml)
 
-截至 2026-12-03，本分支尚未发布 `android_termux_arm64` 安装包，上游 v2.15.18 也只提供桌面平台的安装包。下方 Linux 安装命令不适用于原生 Termux。[本分支发行页](https://github.com/zhao0349/biliTickerBuy/releases) · [上游 v2.15.18](https://github.com/mikumifa/biliTickerBuy/releases/tag/v2.15.18)
+测试者解开下载的 artifact，得到 `biliTickerBuy_android_termux_arm64_ci.zip` 和同名的 `.sha256` 文件。将内层 ZIP 解压到 ARM64 Termux 的主目录下，在解压出的 `biliTickerBuy` 目录运行：
 
-首次启动前，运行 `pkg install python-numpy python-pip`。启动器会在虚拟环境中使用 Termux 为 Android 编译的 NumPy，并通过 pip 安装其余依赖。[Termux NumPy 软件包](https://github.com/termux/termux-packages/blob/master/packages/python-numpy/build.sh)
+```sh
+./biliTickerBuy ui
+```
+
+首次启动会通过 `pkg` 补齐缺少的系统运行库，这一步需要访问 Termux 软件源。随后启动器创建虚拟环境，从包内 wheels 安装应用依赖。用手机浏览器打开终端显示的 `127.0.0.1` 地址，即可测试本地界面。测试包关闭了在线登录、购票和更新；测试新构建时，请将新 ZIP 解压到新目录。
+
+在 Linux 或 WSL2 上测试 Android 用户态和本地界面，可使用 [ARM64 Termux 离线界面测试包](../tools/termux_offline/README.md)。
 
 ---
 

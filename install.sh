@@ -41,7 +41,6 @@ fi
 
 case "$UNAME_S:$UNAME_M" in
   Termux:aarch64|Termux:arm64)
-    REPO="zhao0349/biliTickerBuy"
     PLATFORM_KEY="android_termux_arm64"
     ;;
   Linux:x86_64|Linux:amd64)
@@ -727,8 +726,13 @@ LAUNCHER_NEW="${LAUNCHER_PATH}.new"
 
 rm -f "$LAUNCHER_NEW"
 
+LAUNCHER_SHELL="/usr/bin/env sh"
+if [ "$PLATFORM_KEY" = "android_termux_arm64" ]; then
+  LAUNCHER_SHELL="/system/bin/sh"
+fi
+
 cat >"$LAUNCHER_NEW" <<EOF
-#!/usr/bin/env sh
+#!$LAUNCHER_SHELL
 exec "$INSTALL_DIR/biliTickerBuy" "\$@"
 EOF
 
