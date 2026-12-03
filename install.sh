@@ -41,6 +41,7 @@ fi
 
 case "$UNAME_S:$UNAME_M" in
   Termux:aarch64|Termux:arm64)
+    REPO="zhao0349/biliTickerBuy"
     PLATFORM_KEY="android_termux_arm64"
     ;;
   Linux:x86_64|Linux:amd64)
@@ -85,7 +86,6 @@ resolve_url() {
 }
 
 VERSION_INFO_URL="https://github.com/$REPO/releases/latest/download/version-info.json"
-VERSION_INFO_URL="$(resolve_url "$VERSION_INFO_URL")"
 
 http_get() {
   url="$1"

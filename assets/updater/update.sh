@@ -24,6 +24,7 @@ fi
 
 case "$UNAME_S:$UNAME_M" in
   Termux:aarch64|Termux:arm64)
+    REPO="zhao0349/biliTickerBuy"
     PLATFORM_KEY="android_termux_arm64"
     BINARY_NAME="biliTickerBuy"
     ;;
@@ -60,18 +61,11 @@ ENV_INSTALL_FILE="$INSTALL_DIR/.env.install"
 # 1. 当前 shell 中的 GH_PROXY
 # 2. .env.install 中的 GH_PROXY
 # 3. 默认代理
-GH_PROXY_FROM_ENV="${GH_PROXY-}"
-
-if [ -f "$ENV_INSTALL_FILE" ]; then
+if [ -z "${GH_PROXY+x}" ] && [ -f "$ENV_INSTALL_FILE" ]; then
   # shellcheck disable=SC1090
   . "$ENV_INSTALL_FILE"
 fi
-
-if [ -n "$GH_PROXY_FROM_ENV" ]; then
-  GH_PROXY="$GH_PROXY_FROM_ENV"
-else
-  GH_PROXY="${GH_PROXY:-https://gh-proxy.org}"
-fi
+GH_PROXY="${GH_PROXY-https://gh-proxy.org}"
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -208,23 +202,41 @@ if ! RELEASE_JSON="$(request_release_json)"; then
   exit 1
 fi
 
-# 将每个 asset 对象拆到单独一行，再匹配当前平台的 CLI zip。
-ASSET_URL="$(
-  printf '%s' "$RELEASE_JSON" |
-    tr -d '\n' |
-    sed 's/},{/},\
-{/g' |
-    grep "\"name\":\"[^\"]*_${PLATFORM_KEY}_[^\"]*\.zip\"" |
-    sed -n 's/.*"browser_download_url":"\([^"]*\)".*/\1/p' |
-    head -n 1
-)"
+if [ "$PLATFORM_KEY" = "android_termux_arm64" ]; then
+  require_cmd python3
+  release_asset="$(printf '%s' "$RELEASE_JSON" | python3 -c '
+import json
+import sys
 
-RELEASE_TAG="$(
-  printf '%s' "$RELEASE_JSON" |
-    tr -d '\n' |
-    sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p' |
-    head -n 1
-)"
+release = json.load(sys.stdin)
+print(release["tag_name"])
+for asset in release["assets"]:
+    name = asset["name"]
+    if "_android_termux_arm64_" in name and name.endswith(".zip"):
+        print(asset["browser_download_url"])
+        break
+')"
+  RELEASE_TAG="$(printf '%s\n' "$release_asset" | sed -n '1p')"
+  ASSET_URL="$(printf '%s\n' "$release_asset" | sed -n '2p')"
+else
+  # 将每个 asset 对象拆到单独一行，再匹配当前平台的 CLI zip。
+  ASSET_URL="$(
+    printf '%s' "$RELEASE_JSON" |
+      tr -d '\n' |
+      sed 's/},{/},\
+{/g' |
+      grep "\"name\":\"[^\"]*_${PLATFORM_KEY}_[^\"]*\.zip\"" |
+      sed -n 's/.*"browser_download_url":"\([^"]*\)".*/\1/p' |
+      head -n 1
+  )"
+
+  RELEASE_TAG="$(
+    printf '%s' "$RELEASE_JSON" |
+      tr -d '\n' |
+      sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p' |
+      head -n 1
+  )"
+fi
 
 if [ -z "$ASSET_URL" ]; then
   echo "最新版本中未找到当前平台 ${PLATFORM_KEY} 对应的更新包。" >&2
@@ -324,6 +336,7 @@ if [ "$PLATFORM_KEY" = "android_termux_arm64" ]; then
   rm -f "$TEMP_ZIP"
   rm -rf "$TEMP_EXTRACT"
 
+  printf '%s\n' "$RELEASE_TAG" >"$INSTALL_DIR/.version"
   echo "[biliTickerBuy] 已更新到 ${RELEASE_TAG}。"
   echo "请手动重新启动程序。"
   exit 0
