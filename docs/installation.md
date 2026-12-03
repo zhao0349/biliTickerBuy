@@ -38,7 +38,7 @@
 
 截至 2026-12-03，本分支尚未发布 `android_termux_arm64` 安装包，上游 v2.15.18 也只提供桌面平台的安装包。下方 Linux 安装命令不适用于原生 Termux。[本分支发行页](https://github.com/zhao0349/biliTickerBuy/releases) · [上游 v2.15.18](https://github.com/mikumifa/biliTickerBuy/releases/tag/v2.15.18)
 
-本分支的打包目标包含 Python 源码，首次启动时需要安装依赖。Termux 当前提供 Python 3.14，已超出项目所用 NumPy 1.26.4 的支持范围（Python 3.9 至 3.12）。[NumPy 版本说明](https://numpy.org/doc/stable/release/1.26.4-notes.html) · [Termux Python 软件包](https://github.com/termux/termux-packages/blob/master/packages/python/build.sh)
+首次启动前，运行 `pkg install python-numpy python-pip`。启动器会在虚拟环境中使用 Termux 为 Android 编译的 NumPy，并通过 pip 安装其余依赖。[Termux NumPy 软件包](https://github.com/termux/termux-packages/blob/master/packages/python-numpy/build.sh)
 
 ---
 

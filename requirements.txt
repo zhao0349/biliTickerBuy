@@ -10,7 +10,8 @@ ntplib~=0.4.0
 packaging>=23.2
 playsound3~=3.2.2
 pydantic~=2.8.2
-numpy~=1.26.4
+numpy~=1.26.4; sys_platform != 'android'
+numpy>=2.3.3,<3; sys_platform == 'android'
 Pillow~=10.3.0
 httpx[brotli,http2,socks,zstd]>=0.28.1
 textual>=8.2.7
