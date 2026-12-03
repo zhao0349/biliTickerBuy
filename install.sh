@@ -35,16 +35,19 @@ LAUNCHER_PATH="$BIN_DIR/btb"
 PATH_MARKER_BEGIN="# >>> biliTickerBuy PATH >>>"
 PATH_MARKER_END="# <<< biliTickerBuy PATH <<<"
 
+if [ "$UNAME_S" = "Linux" ] && is_termux; then
+  UNAME_S="Termux"
+fi
+
 case "$UNAME_S:$UNAME_M" in
+  Termux:aarch64|Termux:arm64)
+    PLATFORM_KEY="android_termux_arm64"
+    ;;
   Linux:x86_64|Linux:amd64)
     PLATFORM_KEY="linux_amd64"
     ;;
   Linux:aarch64|Linux:arm64)
-    if is_termux; then
-      PLATFORM_KEY="android_termux_arm64"
-    else
-      PLATFORM_KEY="linux_arm64"
-    fi
+    PLATFORM_KEY="linux_arm64"
     ;;
   Darwin:arm64|Darwin:aarch64)
     PLATFORM_KEY="macos_arm64"

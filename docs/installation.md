@@ -6,7 +6,7 @@
 | ------- | -------- | ------------------------------------------- |
 | Windows | 支持     | 推荐 Windows 10 或更高版本                  |
 | Linux   | 支持     | 预构建版本要求 Ubuntu 22.04 或更高版本      |
-| Android | 支持     | 通过 Termux 使用 ARM64 预构建版本           |
+| Android | 暂无可用发行包 | 本分支仅为 ARM64 Termux 定义了打包目标 |
 | macOS   | 支持     | 支持 Intel 和 Apple Silicon                 |
 | Docker  | 支持     | 适用于其他 Linux 发行版或无预构建版本的平台 |
 | Python  | 支持     | 推荐 Python 3.11                            |
@@ -24,7 +24,6 @@
 | Windows | x86_64 / AMD64  | `windows_amd64` |
 | Linux   | x86_64 / AMD64  | `linux_amd64`   |
 | Linux   | ARM64 / AArch64 | `linux_arm64`   |
-| Android (Termux) | ARM64 / AArch64 | `android_termux_arm64` |
 | macOS   | Apple Silicon   | `macos_arm64`   |
 | macOS   | Intel           | `macos_intel`   |
 
@@ -34,6 +33,12 @@
 - Linux / macOS：`biliTickerBuy`
 
 如果安装包中包含更新脚本，也可以使用其中的脚本更新程序。
+
+### Android / Termux
+
+截至 2026-12-03，本分支尚未发布 `android_termux_arm64` 安装包，上游 v2.15.18 也只提供桌面平台的安装包。下方 Linux 安装命令不适用于原生 Termux。[本分支发行页](https://github.com/zhao0349/biliTickerBuy/releases) · [上游 v2.15.18](https://github.com/mikumifa/biliTickerBuy/releases/tag/v2.15.18)
+
+本分支的打包目标包含 Python 源码，首次启动时需要安装依赖。Termux 当前提供 Python 3.14，已超出项目所用 NumPy 1.26.4 的支持范围（Python 3.9 至 3.12）。[NumPy 版本说明](https://numpy.org/doc/stable/release/1.26.4-notes.html) · [Termux Python 软件包](https://github.com/termux/termux-packages/blob/master/packages/python/build.sh)
 
 ---
 

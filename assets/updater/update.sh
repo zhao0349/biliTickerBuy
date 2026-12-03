@@ -18,17 +18,21 @@ is_termux() {
   return 1
 }
 
+if [ "$UNAME_S" = "Linux" ] && is_termux; then
+  UNAME_S="Termux"
+fi
+
 case "$UNAME_S:$UNAME_M" in
+  Termux:aarch64|Termux:arm64)
+    PLATFORM_KEY="android_termux_arm64"
+    BINARY_NAME="biliTickerBuy"
+    ;;
   Linux:x86_64|Linux:amd64)
     PLATFORM_KEY="linux_amd64"
     BINARY_NAME="biliTickerBuy"
     ;;
   Linux:aarch64|Linux:arm64)
-    if is_termux; then
-      PLATFORM_KEY="android_termux_arm64"
-    else
-      PLATFORM_KEY="linux_arm64"
-    fi
+    PLATFORM_KEY="linux_arm64"
     BINARY_NAME="biliTickerBuy"
     ;;
   Darwin:arm64|Darwin:aarch64)
