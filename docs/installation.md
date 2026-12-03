@@ -36,6 +36,8 @@
 
 ### Android / Termux
 
+在 Linux 或 WSL2 上可以使用 [ARM64 Termux 离线界面测试包](../tools/termux_offline/README.md)。它自带 Android 用户态和界面依赖，在独立的环回网络中运行。手机端的发行包状态见下文。
+
 截至 2026-12-03，本分支尚未发布 `android_termux_arm64` 安装包，上游 v2.15.18 也只提供桌面平台的安装包。下方 Linux 安装命令不适用于原生 Termux。[本分支发行页](https://github.com/zhao0349/biliTickerBuy/releases) · [上游 v2.15.18](https://github.com/mikumifa/biliTickerBuy/releases/tag/v2.15.18)
 
 首次启动前，运行 `pkg install python-numpy python-pip`。启动器会在虚拟环境中使用 Termux 为 Android 编译的 NumPy，并通过 pip 安装其余依赖。[Termux NumPy 软件包](https://github.com/termux/termux-packages/blob/master/packages/python-numpy/build.sh)
