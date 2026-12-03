@@ -17,7 +17,7 @@ import util
 from loguru import logger
 
 from interface.common import _format_sale_status
-from interface.project import fetch_project_payload
+from interface.project import fetch_project_payload, _merge_link_goods
 from util import ConfigDB
 from util import GLOBAL_COOKIE_PATH
 from util import TEMP_PATH
@@ -173,6 +173,34 @@ def _merge_screens(base_screens: list[dict], extra_screens: list[dict]) -> list[
     return merged
 
 
+def _fetch_date_screens_with_link_goods(request, project_id, date_str):
+    if date_str == "全部日期":
+        payload = fetch_project_payload(request=request, project_id=project_id)
+        screens = payload.get("screen_list", [])
+        for day in _iter_project_dates(payload["start_time"], payload["end_time"]):
+            try:
+                screens = _merge_screens(
+                    screens,
+                    _fetch_screens_by_date_with_fallback(request, project_id, day),
+                )
+            except Exception as exc:
+                logger.warning(f"获取 {day} 普通票失败，保留其余票档: {exc}")
+    else:
+        screens = _fetch_screens_by_date_with_fallback(request, project_id, date_str)
+    screens = _merge_link_goods(
+        request=request,
+        screen_list=screens,
+        project_id=project_id,
+    )
+    return [
+        screen
+        for screen in screens
+        if date_str == "全部日期"
+        or not screen.get("link_id")
+        or _screen_matches_date(screen, date_str)
+    ]
+
+
 def filename_filter(filename):
     return re.sub(r'[/:*?"<>|]', "", filename)
 
@@ -308,13 +336,6 @@ def on_submit_ticket_id(num):
     global is_hot_project
     global ticket_context_account_uid
 
-    def _raise_login_error(exc: Exception) -> None:
-        message = str(exc).strip()
-        if "当前未登录" in message or "请先登录" in message or "请重新登陆" in message:
-            raise gr.Error(
-                "当前未登录或登录状态已失效，请先在“账号登录”页重新登录。"
-            ) from exc
-
     try:
         _reset_ticket_context()
         _, num, extracted_id_message = _resolve_project_input(num)
@@ -350,21 +371,11 @@ def on_submit_ticket_id(num):
 
         data["screen_list"] = _merge_screens(data["screen_list"], daily_screens)
 
-        try:
-            good_list = util.main_request.get(
-                url=f"https://show.bilibili.com/api/ticket/linkgoods/list?project_id={project_id}&page_type=0"
-            ).json()
-            ids = [item["id"] for item in good_list["data"]["list"]]
-            for item_id in ids:
-                good_detail = util.main_request.get(
-                    url=f"https://show.bilibili.com/api/ticket/linkgoods/detail?link_id={item_id}"
-                ).json()
-                for item in good_detail["data"]["specs_list"]:
-                    item["project_id"] = good_detail["data"]["item_id"]
-                    item["link_id"] = item_id
-                data["screen_list"] += good_detail["data"]["specs_list"]
-        except Exception as exc:
-            logger.warning(f"获取周边商品信息失败: {exc}")
+        data["screen_list"] = _merge_link_goods(
+            request=util.main_request,
+            screen_list=data["screen_list"],
+            project_id=project_id,
+        )
 
         for screen in data["screen_list"]:
             if "name" not in screen:
@@ -393,6 +404,15 @@ def on_submit_ticket_id(num):
                     {"project_id": current_project_id, "ticket": ticket}
                 )
 
+        ticket_context_account_uid = _get_active_account_uid()
+        buyer_value = []
+        addr_value = []
+        buyer_str_list: list[str] = []
+        addr_str_list: list[str] = []
+        account_data_hint = ""
+
+        # 票务详情是公开数据；账号失效时仍应保留已加载的票档和日期，
+        # 让用户能确认活动信息，而不是把所有下拉框一并清空。
         try:
             buyer_json = util.main_request.get(
                 url=f"https://show.bilibili.com/api/ticket/buyer/list?is_default&projectId={project_id}"
@@ -400,19 +420,18 @@ def on_submit_ticket_id(num):
             addr_json = util.main_request.get(
                 url="https://show.bilibili.com/api/ticket/addr/list"
             ).json()
+            buyer_value = buyer_json["data"]["list"]
+            addr_value = addr_json["data"]["addr_list"]
+            buyer_str_list = [
+                f"{item['name']}-{item['personal_id']}" for item in buyer_value
+            ]
+            addr_str_list = [
+                f"{item['addr']}-{item['name']}-{item['phone']}" for item in addr_value
+            ]
         except Exception as exc:
-            _raise_login_error(exc)
-            raise
-
-        buyer_value = buyer_json["data"]["list"]
-        ticket_context_account_uid = _get_active_account_uid()
-        buyer_str_list = [
-            f"{item['name']}-{item['personal_id']}" for item in buyer_value
-        ]
-        addr_value = addr_json["data"]["addr_list"]
-        addr_str_list = [
-            f"{item['addr']}-{item['name']}-{item['phone']}" for item in addr_value
-        ]
+            logger.warning(f"获取购票人或收货地址失败: {exc}")
+            account_data_hint = "票档和日期已获取；请先在“账号登录”页重新登录，以加载实名购票人和收货地址。"
+            gr.Warning(account_data_hint)
 
         yield [
             gr.update(choices=ticket_str_list, value=None),
@@ -427,11 +446,15 @@ def on_submit_ticket_id(num):
                         ("票务 ID", str(num)),
                         ("展会名称", project_name),
                     ],
-                    hint=extracted_id_message or "请继续选择票档、购票人和地址。",
+                    hint=account_data_hint
+                    or extracted_id_message
+                    or "请继续选择票档、购票人和地址。",
                 ),
                 visible=True,
             ),
-            gr.update(choices=sales_dates, visible=True, value=sales_dates[0])
+            gr.update(
+                choices=["全部日期", *sales_dates], visible=True, value="全部日期"
+            )
             if sales_dates_show
             else gr.update(choices=[], visible=False, value=None),
         ]
@@ -1119,15 +1142,22 @@ def setting_tab(account_change_state=None):
                 global project_id
                 global project_name
 
+                if project_id <= 0 or (
+                    _date != "全部日期" and not _normalize_date_string(_date)
+                ):
+                    return [
+                        gr.update(choices=[], value=None),
+                        gr.update(value="", visible=False),
+                    ]
+
                 try:
-                    screens = _fetch_screens_by_date_with_fallback(
+                    screens = _fetch_date_screens_with_link_goods(
                         util.main_request, project_id, _date
                     )
 
                     if not screens:
                         gr.Warning("该日期暂无票务信息。")
                         return [
-                            gr.update(choices=sales_dates, value=_date, visible=True),
                             gr.update(choices=[], value=None),
                             gr.update(value="", visible=False),
                         ]
@@ -1145,6 +1175,8 @@ def setting_tab(account_change_state=None):
                             ticket["screen"] = screen_name
                             ticket["screen_id"] = screen_id
                             ticket["is_hot_project"] = is_hot_project
+                            if "link_id" in screen:
+                                ticket["link_id"] = screen["link_id"]
                             ticket_str_list.append(
                                 _format_ticket_option(
                                     screen_name,
@@ -1153,11 +1185,13 @@ def setting_tab(account_change_state=None):
                                 )
                             )
                             ticket_value.append(
-                                {"project_id": project_id, "ticket": ticket}
+                                {
+                                    "project_id": screen.get("project_id", project_id),
+                                    "ticket": ticket,
+                                }
                             )
 
                     return [
-                        gr.update(choices=sales_dates, value=_date, visible=True),
                         gr.update(choices=ticket_str_list, value=None),
                         gr.update(
                             value=_render_ticket_info_html(
@@ -1176,12 +1210,11 @@ def setting_tab(account_change_state=None):
                     logger.exception(exc)
                     return [
                         gr.update(),
-                        gr.update(),
                         gr.update(value="", visible=False),
                     ]
 
             date_ui.change(
                 fn=on_submit_data,
                 inputs=date_ui,
-                outputs=[date_ui, ticket_info_ui, info_ui],
+                outputs=[ticket_info_ui, info_ui],
             )

@@ -4,12 +4,14 @@ import copy
 import json
 import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from util.h2client.constants import H2CLIENT_CONNECTIONS_PER_SOURCE_IP
+from app_cmd.config.ConfigBasic import str_to_bool
+from util.Constant import DEFAULT_START_DELAY_MS
 
 from .common import (
     BUYER_REQUIRED_FIELDS,
@@ -32,10 +34,13 @@ class RuntimeOptions:
     create_request_proxy_strategy: str = "standard"
     h2_connections_per_source_ip: int = H2CLIENT_CONNECTIONS_PER_SOURCE_IP
     time_start: str = ""
+    start_delay_ms: int = field(default=DEFAULT_START_DELAY_MS, kw_only=True)
+    use_local_time: bool = field(default=False, kw_only=True)
     audio_path: str = ""
     pushplusToken: str = ""
     serverchanKey: str = ""
     barkToken: str = ""
+    barkVolume: int = 10
     meowNickname: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -58,6 +63,10 @@ class RuntimeOptions:
     auto_open_payment_url: bool = True
     log_level: str = "standard"
     log_retention_days: int = 7
+    wait_for_buy_button: bool = False
+    buy_page_url: str = ""
+    buy_page_timeout_seconds: int = 60
+    buy_page_check_before_seconds: int = 5
 
     @classmethod
     def from_mapping(cls, data: dict[str, Any]) -> "RuntimeOptions":
@@ -223,6 +232,17 @@ def normalize_positive_int(value: Any, *, default: int) -> int:
     return parsed
 
 
+def normalize_bark_volume(value: Any, *, default: int = 10) -> int:
+    """Bark critical volume, range 0-10. Invalid input falls back to default."""
+    if value in (None, ""):
+        return default
+    try:
+        parsed = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(10, parsed))
+
+
 def load_ticket_config(path: str | Path) -> dict[str, Any]:
     return _load_config(path)
 
@@ -305,10 +325,13 @@ def build_runtime_options(
     create_request_proxy_strategy: str = "standard",
     h2_connections_per_source_ip: int = H2CLIENT_CONNECTIONS_PER_SOURCE_IP,
     time_start: str = "",
+    start_delay_ms: int = DEFAULT_START_DELAY_MS,
+    use_local_time: bool = False,
     audio_path: str = "",
     pushplusToken: str = "",
     serverchanKey: str = "",
     barkToken: str = "",
+    barkVolume: int = 10,
     meowNickname: str = "",
     telegram_bot_token: str = "",
     telegram_chat_id: str = "",
@@ -331,6 +354,10 @@ def build_runtime_options(
     auto_open_payment_url: bool = True,
     log_level: str = "standard",
     log_retention_days: int = 7,
+    wait_for_buy_button: bool = False,
+    buy_page_url: str = "",
+    buy_page_timeout_seconds: int = 60,
+    buy_page_check_before_seconds: int = 5,
 ) -> RuntimeOptions:
     return RuntimeOptions(
         interval=normalize_interval(interval),
@@ -351,10 +378,15 @@ def build_runtime_options(
             default=H2CLIENT_CONNECTIONS_PER_SOURCE_IP,
         ),
         time_start=normalize_time_start(time_start),
+        start_delay_ms=normalize_non_negative_interval(
+            start_delay_ms, default=DEFAULT_START_DELAY_MS
+        ),
+        use_local_time=str_to_bool(use_local_time),
         audio_path=audio_path,
         pushplusToken=pushplusToken,
         serverchanKey=serverchanKey,
         barkToken=barkToken,
+        barkVolume=normalize_bark_volume(barkVolume, default=10),
         meowNickname=meowNickname,
         telegram_bot_token=telegram_bot_token,
         telegram_chat_id=telegram_chat_id,
@@ -389,6 +421,14 @@ def build_runtime_options(
         auto_open_payment_url=auto_open_payment_url,
         log_level=str(log_level or "standard").lower(),
         log_retention_days=normalize_positive_int(log_retention_days, default=7),
+        wait_for_buy_button=bool(wait_for_buy_button),
+        buy_page_url=str(buy_page_url or "").strip(),
+        buy_page_timeout_seconds=normalize_positive_int(
+            buy_page_timeout_seconds, default=60
+        ),
+        buy_page_check_before_seconds=normalize_non_negative_interval(
+            buy_page_check_before_seconds, default=5
+        ),
     )
 
 
@@ -453,6 +493,7 @@ def build_ticket_config_from_selection(
             purchase_context.get("is_hot_project", False),
         ),
         "sku_id": ticket["id"],
+        "sale_start": ticket.get("sale_start", ""),
         "order_type": 1,
         "pay_money": int(ticket["price"]) * len(selected_buyers),
         "buyer_info": selected_buyers,

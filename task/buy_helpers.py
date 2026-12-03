@@ -6,9 +6,12 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from loguru import logger
+
 from cptoken import CTokenRuntimeState, sim_ctoken_state
 
 from util import time_service
+from util.TimeUtil import TimeUtil
 from app_cmd.config.NotifierConfig import NotifierConfig
 from util.Constant import (
     BASE_URL,
@@ -36,18 +39,33 @@ def get_order_detail_url(order_id: int | str) -> str:
     return f"{BASE_URL}/platform/orderDetail.html?order_id={order_id}"
 
 
+def build_order_detail_payment_result(order_id: int | str) -> dict[str, Any]:
+    order_detail_url = get_order_detail_url(order_id)
+    return {
+        "order_id": order_id,
+        "order_detail_url": order_detail_url,
+        "payment_code_url": None,
+        "payment_qr_url": order_detail_url,
+    }
+
+
 def build_payment_result(
     _request: BiliRequest,
     order_id: int | str,
 ) -> dict[str, Any]:
-    order_detail_url = get_order_detail_url(order_id)
-    payment_code_url = get_qrcode_url(_request, order_id)
-    return {
-        "order_id": order_id,
-        "order_detail_url": order_detail_url,
-        "payment_code_url": payment_code_url,
-        "payment_qr_url": order_detail_url,
-    }
+    payment_result = build_order_detail_payment_result(order_id)
+    payment_result["payment_code_url"] = get_qrcode_url(_request, order_id)
+    return payment_result
+
+
+def build_payment_result_with_fallback(
+    _request: BiliRequest,
+    order_id: int | str,
+) -> tuple[dict[str, Any], Exception | None]:
+    try:
+        return build_payment_result(_request, order_id), None
+    except Exception as exc:
+        return build_order_detail_payment_result(order_id), exc
 
 
 def format_countdown(seconds: float) -> str:
@@ -72,29 +90,88 @@ def next_countdown_report_at(countdown_seconds: int) -> int:
     return -1
 
 
-def wait_until_start(time_start: str, warmup=None):
+def _page_gate_result_fields(result: Any) -> tuple[bool, str]:
+    """Keep the countdown code independent from the page-check implementation."""
+
+    if isinstance(result, bool):
+        return (
+            result,
+            "购票页校验：检测到「立即购票」。"
+            if result
+            else "购票页校验：尚未检测到「立即购票」。",
+        )
+    ready = bool(getattr(result, "ready", False))
+    message = getattr(result, "message", None)
+    if not isinstance(message, str) or not message:
+        message = (
+            "购票页校验：检测到「立即购票」。"
+            if ready
+            else "购票页校验：尚未检测到「立即购票」。"
+        )
+    return ready, message
+
+
+def _wait_for_page_gate(
+    page_status_check: Callable[[], Any],
+    *,
+    timeout_seconds: float,
+    poll_interval_seconds: float,
+):
+    """Poll after the scheduled start until the page is purchasable or times out."""
+
+    deadline = time.perf_counter() + max(1.0, timeout_seconds)
+    while True:
+        try:
+            ready, message = _page_gate_result_fields(page_status_check())
+        except Exception as exc:
+            ready, message = False, f"购票页校验请求失败，继续等待：{exc}"
+        yield {"message": message}
+        if ready:
+            return
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            yield {
+                "message": "购票页校验超时，未检测到「立即购票」，本次抢票已终止。",
+                "page_gate_timeout": True,
+            }
+            return
+        time.sleep(min(poll_interval_seconds, remaining))
+
+
+def wait_until_start(
+    time_start: str,
+    warmup=None,
+    *,
+    clock: TimeUtil | None = None,
+    start_delay_ms: int = 0,
+    page_status_check: Callable[[], Any] | None = None,
+    page_check_before_seconds: float = 0,
+    page_timeout_seconds: float = 60,
+    page_poll_interval_seconds: float = 0.5,
+):
+    page_check_before_seconds = max(0.0, float(page_check_before_seconds))
+    page_timeout_seconds = max(1.0, float(page_timeout_seconds))
+    page_poll_interval_seconds = max(0.1, float(page_poll_interval_seconds))
+    time_start = (time_start or "").strip()
     if not time_start:
+        if page_status_check is not None:
+            yield {"message": "0) 未设置开始时间，正在等待购票页出现「立即购票」。"}
+            yield from _wait_for_page_gate(
+                page_status_check,
+                timeout_seconds=page_timeout_seconds,
+                poll_interval_seconds=page_poll_interval_seconds,
+            )
         return
 
-    timeoffset = time_service.get_timeoffset()
+    clock = time_service if clock is None else clock
+    timeoffset = clock.get_timeoffset()
     yield {"message": "0) 等待开始时间"}
     yield {
         "message": (
             f"时间偏差已被设置为: {timeoffset}秒"
-            f"（时间源: {getattr(time_service, 'time_source', 'unknown')}）"
+            f"（时间源: {getattr(clock, 'time_source', 'unknown')}）"
         )
     }
-    bili_check = time_service.compute_bili_time_check(attempts=2, timeout=1.5)
-    if bili_check is not None:
-        yield {
-            "message": (
-                "会员购Date校验: "
-                f"与当前时间源差异约{bili_check.offset_center - timeoffset:+.3f}秒，"
-                f"不确定度约±{bili_check.uncertainty_seconds:.3f}秒，"
-                f"RTT {bili_check.delay * 1000:.1f}ms"
-            )
-        }
-        yield {"message": "倒计时默认使用会员购 Date 时间源。"}
 
     for fmt in (
         "%Y-%m-%dT%H:%M:%S",
@@ -103,7 +180,7 @@ def wait_until_start(time_start: str, warmup=None):
         "%Y-%m-%d %H:%M",
     ):
         try:
-            target_time = datetime.datetime.strptime(time_start.strip(), fmt).replace(
+            target_time = datetime.datetime.strptime(time_start, fmt).replace(
                 tzinfo=BEIJING_TZ
             )
             break
@@ -112,28 +189,53 @@ def wait_until_start(time_start: str, warmup=None):
     else:
         raise ValueError(f"无法解析抢票时间: {time_start!r}")
 
+    delay_seconds = max(0, start_delay_ms) / 1000
     yield {"message": f"计划抢票开始时间: {target_time.strftime('%Y-%m-%d %H:%M:%S')}"}
+    if delay_seconds:
+        yield {"message": f"开抢延迟 {start_delay_ms} 毫秒"}
 
-    if hasattr(time_service, "countdown_now"):
-        countdown_now = time_service.countdown_now
+    if hasattr(clock, "countdown_now"):
+        countdown_now = clock.countdown_now
     else:
-        countdown_now = time_service.now
-    if hasattr(time_service, "countdown_time_source"):
-        countdown_source = time_service.countdown_time_source
+        countdown_now = clock.now
+    if hasattr(clock, "countdown_time_source"):
+        countdown_source = clock.countdown_time_source
     else:
 
         def countdown_source():
-            return getattr(time_service, "time_source", "unknown")
+            return getattr(clock, "time_source", "unknown")
 
     yield {"message": f"倒计时时间源: {countdown_source()}"}
-    time_difference = target_time.timestamp() - countdown_now()
+    time_difference = target_time.timestamp() - countdown_now() + delay_seconds
     end_time = time.perf_counter() + time_difference
     next_report_at = float("inf")
     warmed = False
+    page_ready = False
+    page_next_check_at = 0.0
     last_countdown_seconds: int | None = None
     while True:
         remaining = end_time - time.perf_counter()
         if remaining <= 0:
+            if page_status_check is not None:
+                try:
+                    page_ready, page_message = _page_gate_result_fields(
+                        page_status_check()
+                    )
+                except Exception as exc:
+                    page_ready, page_message = (
+                        False,
+                        f"购票页校验请求失败，继续等待：{exc}",
+                    )
+                yield {"message": page_message}
+                if not page_ready:
+                    yield {
+                        "message": "抢票时间已到，仍未检测到「立即购票」，继续刷新购票页。"
+                    }
+                    yield from _wait_for_page_gate(
+                        page_status_check,
+                        timeout_seconds=page_timeout_seconds,
+                        poll_interval_seconds=page_poll_interval_seconds,
+                    )
             return
         countdown_seconds = max(0, math.ceil(remaining))
         countdown_text = format_countdown(remaining)
@@ -146,12 +248,34 @@ def wait_until_start(time_start: str, warmup=None):
             }
         if not warmed and warmup is not None and remaining <= WARMUP_AT_SECONDS:
             warmed = True
-            for warm_message in warmup() or []:
+            try:
+                warm_messages = warmup() or []
+            except Exception as exc:
+                logger.warning(f"预热/复检失败（忽略）：{exc}")
+                warm_messages = [f"预热/复检失败（忽略）：{exc}"]
+            for warm_message in warm_messages:
                 yield {
                     "message": warm_message,
                     "countdown": countdown_text,
                     "countdown_seconds": countdown_seconds,
                 }
+            continue
+        if (
+            page_status_check is not None
+            and not page_ready
+            and remaining <= page_check_before_seconds
+            and time.perf_counter() >= page_next_check_at
+        ):
+            page_next_check_at = time.perf_counter() + page_poll_interval_seconds
+            try:
+                page_ready, page_message = _page_gate_result_fields(page_status_check())
+            except Exception as exc:
+                page_message = f"购票页校验请求失败，继续等待：{exc}"
+            yield {
+                "message": page_message,
+                "countdown": countdown_text,
+                "countdown_seconds": countdown_seconds,
+            }
             continue
         if countdown_seconds <= next_report_at:
             if countdown_seconds > 10:
@@ -360,11 +484,13 @@ def prepare_create_request(
     is_hot_project: bool,
     request_result: dict | None,
     ticket_state: CTokenRuntimeState,
+    *,
+    clock: TimeUtil | None = None,
 ) -> tuple[str, dict]:
     payload = dict(tickets_info)
     payload["again"] = 1
     payload["token"] = order_token
-    now_ms = time_service.current_time_ms()
+    now_ms = (time_service if clock is None else clock).current_time_ms()
     payload["timestamp"] = now_ms
     payload["newRisk"] = True
     payload["requestSource"] = "neul-next"

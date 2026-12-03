@@ -4,6 +4,7 @@ import gradio as gr
 from loguru import logger
 
 from app_cmd.config.BuyConfig import BuyConfig
+from task.page_gate import normalize_mobile_ticket_page_url
 from util import (
     ConfigDB,
 )
@@ -56,9 +57,16 @@ def go_settings_tab(header_ui):
     def get_proxy_api_url():
         return ConfigDB.get("proxyApiUrl") or ""
 
+    def normalize_proxy_api_protocol_choice(protocol):
+        protocol = str(protocol or "auto").strip().lower()
+        if protocol in {"socks", "socks5"}:
+            return "socks5"
+        if protocol == "http":
+            return "http"
+        return "auto"
+
     def get_proxy_api_protocol():
-        protocol = str(ConfigDB.get("proxyApiProtocol") or "http").lower()
-        return "socks5" if protocol in {"socks", "socks5"} else "http"
+        return normalize_proxy_api_protocol_choice(ConfigDB.get("proxyApiProtocol"))
 
     def input_https_proxy(_https_proxy):
         normalized_proxy = _serialize_proxy_text(_https_proxy)
@@ -88,11 +96,9 @@ def go_settings_tab(header_ui):
 
     def fetch_proxy_from_api(api_url, protocol):
         try:
-            from util.proxy.ProxyApiProvider import fetch_proxy_api
+            from util.proxy.ProxyApiProvider import fetch_proxy_api, mask_proxy_api_url
 
-            protocol = (
-                "socks5" if str(protocol).lower() in {"socks", "socks5"} else "http"
-            )
+            protocol = normalize_proxy_api_protocol_choice(protocol)
             ConfigDB.insert("proxyApiUrl", str(api_url or "").strip())
             ConfigDB.insert("proxyApiProtocol", protocol)
             count = ConfigDB.get_as_int("queueConcurrencyLimit", 0)
@@ -104,7 +110,10 @@ def go_settings_tab(header_ui):
             ConfigDB.insert("https_proxy", ",".join(result.proxies))
             gr.Info(f"已从代理 API 获取 {len(result.proxies)} 个代理。")
             return gr.update(value="\n".join(result.proxies)), gr.update(
-                value=f"✅ 已获取 {len(result.proxies)} 个代理",
+                value=(
+                    f"✅ 已获取 {len(result.proxies)} 个代理\n"
+                    f"API: {mask_proxy_api_url(api_url)}"
+                ),
                 visible=True,
             )
         except Exception as e:
@@ -113,7 +122,7 @@ def go_settings_tab(header_ui):
             )
 
     def save_proxy_api_config(api_url, protocol):
-        protocol = "socks5" if str(protocol).lower() in {"socks", "socks5"} else "http"
+        protocol = normalize_proxy_api_protocol_choice(protocol)
         ConfigDB.insert("proxyApiUrl", str(api_url or "").strip())
         ConfigDB.insert("proxyApiProtocol", protocol)
         gr.Info("代理 API 配置已保存。")
@@ -136,6 +145,15 @@ def go_settings_tab(header_ui):
     def inner_input_bark(x):
         ConfigDB.insert("barkToken", x)
         return gr.update(value=ConfigDB.get("barkToken"))
+
+    def inner_input_bark_volume(x):
+        default = getattr(buy_defaults.notifier_config, "bark_volume", 10)
+        try:
+            parsed = max(0, min(10, int(float(x))))
+        except (TypeError, ValueError):
+            parsed = default
+        ConfigDB.insert("barkVolume", parsed)
+        return gr.update(value=ConfigDB.get_as_int("barkVolume", default))
 
     def inner_input_meow(x):
         ConfigDB.insert("meowNickname", x)
@@ -232,6 +250,49 @@ def go_settings_tab(header_ui):
         ConfigDB.insert("notifyProxyExhausted", value)
         return gr.update(value=ConfigDB.get("notifyProxyExhausted"))
 
+    def _get_config_float(key: str, default: float) -> float:
+        raw = ConfigDB.get(key)
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return default
+
+    def inner_input_notify_connect_timeout(x):
+        default = buy_defaults.notifier_config.notify_connect_timeout
+        try:
+            parsed = max(1.0, float(x))
+        except (TypeError, ValueError):
+            parsed = default
+        ConfigDB.insert("notifyConnectTimeout", parsed)
+        return gr.update(value=_get_config_float("notifyConnectTimeout", default))
+
+    def inner_input_notify_read_timeout(x):
+        default = buy_defaults.notifier_config.notify_read_timeout
+        try:
+            parsed = max(1.0, float(x))
+        except (TypeError, ValueError):
+            parsed = default
+        ConfigDB.insert("notifyReadTimeout", parsed)
+        return gr.update(value=_get_config_float("notifyReadTimeout", default))
+
+    def inner_input_notify_retries(x):
+        default = buy_defaults.notifier_config.notify_retries
+        try:
+            parsed = max(1, int(x))
+        except (TypeError, ValueError):
+            parsed = default
+        ConfigDB.insert("notifyRetries", parsed)
+        return gr.update(value=ConfigDB.get_as_int("notifyRetries", default))
+
+    def inner_input_notify_backoff(x):
+        default = buy_defaults.notifier_config.notify_backoff
+        try:
+            parsed = max(0.0, float(x))
+        except (TypeError, ValueError):
+            parsed = default
+        ConfigDB.insert("notifyBackoff", parsed)
+        return gr.update(value=_get_config_float("notifyBackoff", default))
+
     def update_show_qrcode(value):
         ConfigDB.insert("showQrcode", value)
         return gr.update(value=ConfigDB.get("showQrcode"))
@@ -243,6 +304,35 @@ def go_settings_tab(header_ui):
     def update_use_local_token(value):
         ConfigDB.insert("useLocalToken", value)
         return gr.update(value=ConfigDB.get("useLocalToken"))
+
+    def update_wait_for_buy_button(value):
+        ConfigDB.insert("waitForBuyButton", bool(value))
+        return gr.update(value=ConfigDB.get_as_bool("waitForBuyButton", False))
+
+    def update_buy_page_url(value):
+        raw = str(value or "").strip()
+        if not raw:
+            ConfigDB.insert("buyPageUrl", "")
+            return gr.update(value="")
+        try:
+            normalized = normalize_mobile_ticket_page_url(raw)
+        except ValueError as exc:
+            gr.Warning(f"抢票链接未保存：{exc}")
+            return gr.update(value=ConfigDB.get("buyPageUrl") or "")
+        ConfigDB.insert("buyPageUrl", normalized)
+        gr.Info("已保存并转换为移动端购票页链接。")
+        return gr.update(value=normalized)
+
+    def update_buy_page_timeout_seconds(value):
+        return _update_positive_int_config("buyPageTimeoutSeconds", value, 60)
+
+    def update_buy_page_check_before_seconds(value):
+        try:
+            parsed = max(0, int(value))
+        except (TypeError, ValueError):
+            parsed = 5
+        ConfigDB.insert("buyPageCheckBeforeSeconds", parsed)
+        return gr.update(value=ConfigDB.get_as_int("buyPageCheckBeforeSeconds", 5))
 
     def update_proxy_assignment_strategy(value):
         ConfigDB.insert("proxyAssignmentStrategy", value)
@@ -422,13 +512,14 @@ def go_settings_tab(header_ui):
                     gr.Markdown("### 通过代理 API 获取")
                     proxy_api_url_ui = gr.Textbox(
                         label="代理 API 地址",
-                        placeholder="例如：http://api.youdaili.com/v1/proxy/get?app_key=...&app_secret=...&count=&format=&protocol=",
+                        placeholder="粘贴代理服务商后台生成的提取 API/demo 链接，例如：http://api.youdaili.com/v1/proxy/get?count=&format=&protocol=",
                         value=get_proxy_api_url(),
                     )
                     proxy_api_protocol_ui = gr.Dropdown(
                         label="代理地址类型",
                         choices=[
-                            ("HTTP / HTTPS", "http"),
+                            ("自动识别（推荐）", "auto"),
+                            ("HTTP", "http"),
                             ("SOCKS5", "socks5"),
                         ],
                         value=get_proxy_api_protocol(),
@@ -458,7 +549,7 @@ def go_settings_tab(header_ui):
                           <p><strong>带账号密码的 HTTP 代理示例：</strong><code>http://proxyuser:proxypass@xx.xx.xx.xx:8080</code></p>
                           <p><strong>程序什么时候会用代理：</strong>当抢票流程检测到风控时，会按你填写的顺序切换到下一个代理；当前请求不会在请求层立刻自动重试，下一次抢票重试才会使用新代理。</p>
                           <p><strong>代理失效怎么处理：</strong>同一代理在短时间内连续失败会被暂时冷却；如果所有代理都不可用，程序会按递增时间休息后再试。</p>
-                          <p><strong>代理 API：</strong>保存 API 地址后，程序会在代理全部不可用时自动按并发数请求新代理；请求会自动带上 <code>format=json</code>、<code>count</code> 和所选 <code>protocol</code>。</p>
+                          <p><strong>代理 API：</strong>建议直接粘贴服务商后台生成的提取 API/demo 链接。程序会自动识别常见服务商，优先保留原始参数，只在已知且为空或缺失时补充数量、返回格式或协议参数；识别不到时使用通用解析兜底。</p>
                           <p><strong>建议先测试再开抢：</strong>保存后点击上方“测试代理连通性”，确认代理能正常访问哔哩哔哩接口。</p>
                           <p><strong>自建代理：</strong>如果你没有现成代理，可以自己在 Ubuntu / Debian 服务器上搭建 Squid HTTP 代理。</p>
                           <p><strong>完整搭建说明：</strong><a href="https://github.com/mikumifa/biliTickerBuy/blob/main/docs/proxy-self-hosting.md" target="_blank" rel="noopener noreferrer">GitHub 查看自建代理指南</a></p>
@@ -615,6 +706,17 @@ def go_settings_tab(header_ui):
                         interactive=True,
                         info='iOS Bark App的"服务器"页面获取，例如: jmGYK*****(并非Device Token)；自托管服务请输入完整推送地址，例如: https://bark.example.app/jmGYK*****',
                     )
+                    bark_volume_ui = gr.Number(
+                        label="Bark重要警告音量｜输入完成后，回车键保存",
+                        value=ConfigDB.get_as_int(
+                            "barkVolume",
+                            getattr(buy_defaults.notifier_config, "bark_volume", 10),
+                        ),
+                        minimum=0,
+                        maximum=10,
+                        step=1,
+                        info="取值范围 0-10，默认 10；Bark服务端不传时默认为 5。",
+                    )
                     gr.Markdown("#### Meow")
                     meow_ui = gr.Textbox(
                         value=ConfigDB.get("meowNickname") or "",
@@ -668,6 +770,35 @@ def go_settings_tab(header_ui):
                         label="Telegram HTTP 代理｜输入完成后，回车键保存",
                         interactive=True,
                         info="用于访问 Telegram API 的 HTTP 代理，例如: http://127.0.0.1:7890（留空则不使用代理）",
+                    )
+                    gr.Markdown("#### 高级：发送超时与重试")
+                    notify_connect_timeout_ui = gr.Number(
+                        label="连接超时（秒）",
+                        value=buy_defaults.notifier_config.notify_connect_timeout,
+                        minimum=1,
+                        step=1,
+                        info="每个推送渠道 HTTP 连接超时。默认 5 秒。",
+                    )
+                    notify_read_timeout_ui = gr.Number(
+                        label="读取超时（秒）",
+                        value=buy_defaults.notifier_config.notify_read_timeout,
+                        minimum=1,
+                        step=1,
+                        info="每个推送渠道 HTTP 读取超时。默认 10 秒。",
+                    )
+                    notify_retries_ui = gr.Number(
+                        label="发送重试次数",
+                        value=buy_defaults.notifier_config.notify_retries,
+                        minimum=1,
+                        step=1,
+                        info="抢票成功后同步发送通知的最大尝试次数（含首次）。默认 3。",
+                    )
+                    notify_backoff_ui = gr.Number(
+                        label="重试退避基数（秒）",
+                        value=buy_defaults.notifier_config.notify_backoff,
+                        minimum=0,
+                        step=0.5,
+                        info="重试之间的指数退避起始秒数（0.5→1→2）。默认 0.5。",
                     )
                     gr.Markdown("#### 测试")
                     test_all_push_button = gr.Button(
@@ -778,6 +909,32 @@ def go_settings_tab(header_ui):
                         step=1,
                         info="请求返回 HTTP 429 后，等待多久再继续后续流程。默认 100ms。",
                     )
+                    gr.Markdown("## 开售页面校验")
+                    wait_for_buy_button_ui = gr.Checkbox(
+                        label="等待立即购票后再抢票",
+                        value=buy_defaults.wait_for_buy_button,
+                        info="开启后，在开售前检查移动端购票页；开售时未出现“立即购票/立即购买”不会发送下单请求。",
+                    )
+                    buy_page_url_ui = gr.Textbox(
+                        label="抢票链接",
+                        value=buy_defaults.buy_page_url,
+                        placeholder="支持 PC 或移动端活动详情链接；保存时会自动转换为移动端链接。",
+                        info="留空时会根据上传的抢票配置自动生成对应活动的移动端链接。",
+                    )
+                    with gr.Row():
+                        buy_page_check_before_seconds_ui = gr.Number(
+                            label="抢票前开始同步购票页状态（秒）",
+                            value=buy_defaults.buy_page_check_before_seconds,
+                            minimum=0,
+                            step=1,
+                        )
+                        buy_page_timeout_seconds_ui = gr.Number(
+                            label="等待立即购票超时时间（秒）",
+                            value=buy_defaults.buy_page_timeout_seconds,
+                            minimum=1,
+                            step=1,
+                            info="超过此时间仍未出现立即购票，当前抢票程序会终止。",
+                        )
 
     save_proxy_btn.click(
         fn=input_https_proxy, inputs=https_proxy_ui, outputs=https_proxy_ui
@@ -812,6 +969,10 @@ def go_settings_tab(header_ui):
     )
     pushplus_ui.submit(fn=inner_input_pushplus, inputs=pushplus_ui, outputs=pushplus_ui)
     bark_ui.submit(fn=inner_input_bark, inputs=bark_ui, outputs=bark_ui)
+    _bind_number_commit(
+        bark_volume_ui,
+        inner_input_bark_volume,
+    )
     meow_ui.submit(fn=inner_input_meow, inputs=meow_ui, outputs=meow_ui)
     ntfy_ui.submit(fn=inner_input_ntfy, inputs=ntfy_ui, outputs=ntfy_ui)
     ntfy_username_ui.submit(
@@ -843,6 +1004,22 @@ def go_settings_tab(header_ui):
         fn=inner_input_audio_path,
         inputs=audio_path_ui,
         outputs=audio_path_ui,
+    )
+    _bind_number_commit(
+        notify_connect_timeout_ui,
+        inner_input_notify_connect_timeout,
+    )
+    _bind_number_commit(
+        notify_read_timeout_ui,
+        inner_input_notify_read_timeout,
+    )
+    _bind_number_commit(
+        notify_retries_ui,
+        inner_input_notify_retries,
+    )
+    _bind_number_commit(
+        notify_backoff_ui,
+        inner_input_notify_backoff,
     )
     show_random_message_ui.change(
         fn=update_hide_random_message,
@@ -900,6 +1077,10 @@ def go_settings_tab(header_ui):
         queue_concurrency_limit_ui,
         update_queue_concurrency_limit,
     )
+    _bind_number_commit(
+        h2_connections_per_source_ip_ui,
+        update_h2_connections_per_source_ip,
+    )
     log_level_ui.change(
         fn=update_log_level,
         inputs=log_level_ui,
@@ -926,6 +1107,29 @@ def go_settings_tab(header_ui):
         fn=update_use_local_token,
         inputs=use_local_token_ui,
         outputs=use_local_token_ui,
+    )
+    wait_for_buy_button_ui.change(
+        fn=update_wait_for_buy_button,
+        inputs=wait_for_buy_button_ui,
+        outputs=wait_for_buy_button_ui,
+    )
+    buy_page_url_ui.submit(
+        fn=update_buy_page_url,
+        inputs=buy_page_url_ui,
+        outputs=buy_page_url_ui,
+    )
+    buy_page_url_ui.blur(
+        fn=update_buy_page_url,
+        inputs=buy_page_url_ui,
+        outputs=buy_page_url_ui,
+    )
+    _bind_number_commit(
+        buy_page_check_before_seconds_ui,
+        update_buy_page_check_before_seconds,
+    )
+    _bind_number_commit(
+        buy_page_timeout_seconds_ui,
+        update_buy_page_timeout_seconds,
     )
     _bind_number_commit(
         request_interval_ui,
@@ -975,6 +1179,12 @@ def go_settings_tab(header_ui):
             gr.update(value=ConfigDB.get("serverchan3ApiUrl") or ""),
             gr.update(value=ConfigDB.get("pushplusToken") or ""),
             gr.update(value=ConfigDB.get("barkToken") or ""),
+            gr.update(
+                value=ConfigDB.get_as_int(
+                    "barkVolume",
+                    getattr(buy_defaults.notifier_config, "bark_volume", 10),
+                )
+            ),
             gr.update(value=ConfigDB.get("meowNickname") or ""),
             gr.update(value=ConfigDB.get("ntfyUrl") or ""),
             gr.update(value=ConfigDB.get("ntfyUsername") or ""),
@@ -1004,6 +1214,10 @@ def go_settings_tab(header_ui):
             gr.update(value=hide_header),
             gr.update(visible=not hide_header),
             gr.update(value=buy_defaults.use_local_token),
+            gr.update(value=buy_defaults.wait_for_buy_button),
+            gr.update(value=buy_defaults.buy_page_url),
+            gr.update(value=buy_defaults.buy_page_check_before_seconds),
+            gr.update(value=buy_defaults.buy_page_timeout_seconds),
             gr.update(value=int(buy_defaults.interval or DEFAULT_REQUEST_INTERVAL)),
             gr.update(value=buy_defaults.h2_connections_per_source_ip),
             gr.update(value=buy_defaults.create_retry_limit),
@@ -1023,6 +1237,7 @@ def go_settings_tab(header_ui):
         serverchan3_ui,
         pushplus_ui,
         bark_ui,
+        bark_volume_ui,
         meow_ui,
         ntfy_ui,
         ntfy_username_ui,
@@ -1045,6 +1260,10 @@ def go_settings_tab(header_ui):
         hide_header_ui,
         header_ui,
         use_local_token_ui,
+        wait_for_buy_button_ui,
+        buy_page_url_ui,
+        buy_page_check_before_seconds_ui,
+        buy_page_timeout_seconds_ui,
         request_interval_ui,
         h2_connections_per_source_ip_ui,
         create_retry_limit_ui,

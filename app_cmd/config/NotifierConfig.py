@@ -3,6 +3,19 @@ from dataclasses import dataclass
 from app_cmd.config.ConfigBasic import BasicConfig, config_field, str_to_bool
 
 
+def _clamp_bark_volume(value) -> int:
+    """Bark critical volume, range 0-10. Default 10 when invalid/missing.
+
+    Bark server defaults to 5 when the field is omitted; we default to 10
+    so success notifications stay loud unless the user lowers it.
+    """
+    try:
+        parsed = int(float(value))
+    except (TypeError, ValueError):
+        return 10
+    return max(0, min(10, parsed))
+
+
 @dataclass(slots=True)
 class NotifierConfig(BasicConfig):
     """Notification channels used after success or proxy exhaustion."""
@@ -42,6 +55,16 @@ class NotifierConfig(BasicConfig):
         cli="--notifier-config.bark-token",
     )
     """Bark token or self-hosted Bark push path."""
+
+    bark_volume: int = config_field(
+        10,
+        env="BTB_BARK_VOLUME",
+        runtime="barkVolume",
+        db="barkVolume",
+        cli="--notifier-config.bark-volume",
+        cast=_clamp_bark_volume,
+    )
+    """Bark critical-alert volume, range 0-10. Bark server defaults to 5 if omitted."""
 
     ntfy_url: str = config_field(
         "",
@@ -124,6 +147,46 @@ class NotifierConfig(BasicConfig):
         cli_true="--notifier-config.notify-proxy-exhausted",
     )
     """Send a notification when all proxies enter cooldown."""
+
+    notify_connect_timeout: float = config_field(
+        5.0,
+        env="BTB_NOTIFY_CONNECT_TIMEOUT",
+        runtime="notify_connect_timeout",
+        db="notifyConnectTimeout",
+        cli="--notifier-config.notify-connect-timeout",
+        cast=float,
+    )
+    """HTTP connect timeout for each push channel, in seconds."""
+
+    notify_read_timeout: float = config_field(
+        10.0,
+        env="BTB_NOTIFY_READ_TIMEOUT",
+        runtime="notify_read_timeout",
+        db="notifyReadTimeout",
+        cli="--notifier-config.notify-read-timeout",
+        cast=float,
+    )
+    """HTTP read timeout for each push channel, in seconds."""
+
+    notify_retries: int = config_field(
+        3,
+        env="BTB_NOTIFY_RETRIES",
+        runtime="notify_retries",
+        db="notifyRetries",
+        cli="--notifier-config.notify-retries",
+        cast=int,
+    )
+    """Maximum attempts per channel for synchronous send-on-exit."""
+
+    notify_backoff: float = config_field(
+        0.5,
+        env="BTB_NOTIFY_BACKOFF",
+        runtime="notify_backoff",
+        db="notifyBackoff",
+        cli="--notifier-config.notify-backoff",
+        cast=float,
+    )
+    """Initial exponential backoff between retries, in seconds."""
 
     @classmethod
     def from_runtime_options(cls, runtime_options) -> "NotifierConfig":
